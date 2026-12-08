@@ -1,0 +1,15 @@
+services:
+  praisecamp-ics:
+    build: .
+    image: praisecamp-ics
+    restart: unless-stopped
+    ports:
+      - "1234:1234"
+    volumes:
+      - cache:/data
+    # environment:
+    #   CACHE_TTL_SECS: "900"
+    #   DEFAULT_DURATION_MIN: "60"
+
+volumes:
+  cache:

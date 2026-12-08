@@ -1,0 +1,16 @@
+[
+  {
+    "id": 6106,
+    "link": "http://127.0.0.1:8080/",
+    "title": { "rendered": "Startseite" },
+    "content": { "rendered": "<h2 class=\"elementor-heading-title\">27.12.2026 &#8211; 01.01.2027</h2>" }
+  },
+  {
+    "id": 6039,
+    "link": "http://127.0.0.1:8080/28-12/",
+    "title": { "rendered": "28.12." },
+    "content": {
+      "rendered": "<a class=\"elementor-cta\" href=\"http://127.0.0.1:8080/27-12/\"><div class=\"elementor-cta__content\"><div class=\"elementor-cta__title\">So</div><h2 class=\"elementor-cta__description\">27</h2></div></a><a class=\"elementor-cta\" href=\"http://127.0.0.1:8080/staff-celebration/\"><div class=\"elementor-cta__content\"><h2 class=\"elementor-cta__title\">Staff Celebration</h2><div class=\"elementor-cta__description\">9:45 bis 10:15</div></div></a><a class=\"elementor-cta\" href=\"http://127.0.0.1:8080/seminare-und-workshops?_sfm_start-event=14%3A00%3A00&#038;wpappninja=true\"><div class=\"elementor-cta__content\"><h2 class=\"elementor-cta__title\">Seminare</h2><div class=\"elementor-cta__description\">14:00 bis 14:50</div></div></a><a class=\"elementor-cta\" href=\"http://127.0.0.1:8080/plenum/\"><div class=\"elementor-cta__content\"><h2 class=\"elementor-cta__title\">Plenum</h2><div class=\"elementor-cta__description\">19:30 bis 21:45</div></div></a><a class=\"elementor-cta\" href=\"http://127.0.0.1:8080/freizeit/\"><div class=\"elementor-cta__content\"><h2 class=\"elementor-cta__title\">Freizeit</h2><div class=\"elementor-cta__description\">Angebote ansehen</div></div></a>"
+    }
+  }
+]
