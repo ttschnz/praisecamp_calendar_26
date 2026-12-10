@@ -5,8 +5,10 @@
 //!   Most tiles link to a page (`/plenum/`, `/essen/`, …) with a location and a
 //!   description; those pages are only published shortly before the camp, so a 404
 //!   there just means "no details yet".
-//! * Seminars and workshops are the `workshop-seminar` post type. The REST API lists them,
-//!   but date, time, room and speaker only appear on each one's rendered page.
+//! * Seminars and workshops are the `workshop-seminar` post type, one post per seminar or
+//!   workshop and time slot. The REST API lists them, but date, time, room and speaker only
+//!   appear on each one's rendered page. A page that fails to load keeps the event it had
+//!   in the previous refresh, so one flaky page among a hundred doesn't hold up the rest.
 //! * The camp's date range ("27.12.2026 – 01.01.2027") on the front page gives the year.
 
 use std::{
@@ -105,7 +107,20 @@ struct WpTerm {
     name: String,
 }
 
-pub async fn fetch_events(client: &Client, cfg: &Config) -> Result<Vec<Event>> {
+/// What a refresh found.
+pub struct Fetched {
+    pub events: Vec<Event>,
+    /// Seminar/workshop pages that did not load, and what happened to their events.
+    pub problems: Vec<String>,
+}
+
+/// `previous` holds the events of the last successful refresh by UID; a seminar/workshop
+/// whose page fails to load keeps its event from there.
+pub async fn fetch_events(
+    client: &Client,
+    cfg: &Config,
+    previous: &HashMap<String, Event>,
+) -> Result<Fetched> {
     let site = cfg.site.as_str();
     let host = reqwest::Url::parse(site)
         .ok()
@@ -136,7 +151,8 @@ pub async fn fetch_events(client: &Client, cfg: &Config) -> Result<Vec<Event>> {
         bail!("no day pages (titled like \"27.12.\") found; did the site change?");
     }
 
-    let mut events = workshop_events(client, site, &years, &host, default_len).await?;
+    let (mut events, problems) =
+        workshop_events(client, site, &years, &host, default_len, previous).await?;
 
     // Drop tiles that the individual seminars/workshops replace.
     let workshop_links: HashSet<&str> = events.iter().filter_map(|e| e.url.as_deref()).map(url_key).collect();
@@ -175,7 +191,7 @@ pub async fn fetch_events(client: &Client, cfg: &Config) -> Result<Vec<Event>> {
     }));
 
     events.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.summary.cmp(&b.summary)));
-    Ok(events)
+    Ok(Fetched { events, problems })
 }
 
 async fn workshop_events(
@@ -184,7 +200,8 @@ async fn workshop_events(
     years: &YearResolver,
     host: &str,
     default_len: TimeDelta,
-) -> Result<Vec<Event>> {
+    previous: &HashMap<String, Event>,
+) -> Result<(Vec<Event>, Vec<String>)> {
     let terms: HashMap<u64, String> =
         match wp_list::<WpTerm>(client, site, "format_workshop_seminare", "id,name").await {
             Ok(terms) => terms.into_iter().map(|t| (t.id, html_text(&t.name))).collect(),
@@ -208,19 +225,68 @@ async fn workshop_events(
         .buffered(CONCURRENCY)
         .collect()
         .await;
+    let ctx = WorkshopContext { terms: &terms, years, host, default_len };
+    collect_workshops(&workshops, pages, &ctx, previous)
+}
+
+/// What turning a seminar/workshop page into an event needs besides the page.
+struct WorkshopContext<'a> {
+    terms: &'a HashMap<u64, String>,
+    years: &'a YearResolver,
+    host: &'a str,
+    default_len: TimeDelta,
+}
+
+/// One event per seminar/workshop post. A page that failed to load keeps its event from
+/// `previous` (or is left out if there is none); the refresh only fails if no page loaded
+/// or none of the loaded ones could be parsed.
+fn collect_workshops(
+    workshops: &[WpPost],
+    pages: Vec<Result<String>>,
+    ctx: &WorkshopContext,
+    previous: &HashMap<String, Event>,
+) -> Result<(Vec<Event>, Vec<String>)> {
     let mut events = Vec::new();
+    let mut problems = Vec::new();
+    let (mut loaded, mut parsed) = (0, 0);
     for (w, html) in workshops.iter().zip(pages) {
-        if let Some(ev) = workshop_event(w, &html?, &terms, years, host, default_len) {
+        let html = match html {
+            Ok(html) => html,
+            Err(err) => {
+                let kept = previous.get(&workshop_uid(w.id, ctx.host));
+                let outcome = if kept.is_some() {
+                    "kept the previous version"
+                } else {
+                    "left out until it loads"
+                };
+                let problem = format!("{err:#}; {outcome}");
+                warn!("{problem}");
+                problems.push(problem);
+                events.extend(kept.cloned());
+                continue;
+            }
+        };
+        loaded += 1;
+        if let Some(ev) = workshop_event(w, &html, ctx) {
             events.push(ev);
+            parsed += 1;
         }
     }
-    if !workshops.is_empty() && events.is_empty() {
+    if loaded == 0 && !workshops.is_empty() {
         bail!(
-            "none of the {} seminars/workshops could be parsed; did the page layout change?",
-            workshops.len()
+            "none of the {} seminar/workshop pages loaded, e.g. {}",
+            workshops.len(),
+            problems.first().map_or("", String::as_str)
         );
     }
-    Ok(events)
+    if loaded > 0 && parsed == 0 {
+        bail!("none of the {loaded} seminars/workshops could be parsed; did the page layout change?");
+    }
+    Ok((events, problems))
+}
+
+fn workshop_uid(id: u64, host: &str) -> String {
+    format!("workshop-{id}@{host}")
 }
 
 /// Fetches all items of a WordPress REST collection, following its pagination.
@@ -613,14 +679,8 @@ impl WorkshopDetails {
     }
 }
 
-fn workshop_event(
-    w: &WpPost,
-    html: &str,
-    terms: &HashMap<u64, String>,
-    years: &YearResolver,
-    host: &str,
-    default_len: TimeDelta,
-) -> Option<Event> {
+fn workshop_event(w: &WpPost, html: &str, ctx: &WorkshopContext) -> Option<Event> {
+    let WorkshopContext { terms, years, host, default_len } = *ctx;
     let d = WorkshopDetails::parse(html);
     let title = d.title.clone().unwrap_or_else(|| html_text(&w.title.rendered));
     let Some((day, month, year)) = d.date else {
@@ -668,7 +728,7 @@ fn workshop_event(
     description.push(w.link.clone());
 
     Some(Event {
-        uid: format!("workshop-{}@{host}", w.id),
+        uid: workshop_uid(w.id, host),
         summary,
         start,
         end,
@@ -913,9 +973,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn extracts_workshop_details() {
-        let html = r#"<html><body><div class="customheader"><a href="/help/">?</a></div>
+    const WORKSHOP_HTML: &str = r#"<html><body><div class="customheader"><a href="/help/">?</a></div>
           <div data-elementor-type="single-post">
             <h1 class="elementor-heading-title">HOW TO FRIEND &#8211; Freundschaft</h1>
             <a href="https://x/?post_type=location&#038;p=11508"><div class="elementor-widget-icon-list"><ul>
@@ -928,13 +986,54 @@ mod tests {
               <li><span class="elementor-icon-list-text">14:00 bis</span></li>
               <li><span class="elementor-icon-list-text">15:00 Uhr</span></li></ul></div>
           </div></body></html>"#;
-        let d = WorkshopDetails::parse(html);
+
+    #[test]
+    fn extracts_workshop_details() {
+        let d = WorkshopDetails::parse(WORKSHOP_HTML);
         assert_eq!(d.title.as_deref(), Some("HOW TO FRIEND – Freundschaft"));
         assert_eq!(d.location.as_deref(), Some("Halle 2 | 2. OG | Bereich D"));
         assert_eq!(d.speakers, ["Dan Nüesch"]);
         assert_eq!(d.extras, ["Hochdeutsch"]);
         assert_eq!(d.date, Some((28, 12, None)));
         assert_eq!(Span::parse(&d.times), Some(Span::Range(t(14, 0), t(15, 0))));
+    }
+
+    #[test]
+    fn workshops_in_one_slot_are_separate_and_survive_a_failed_page() {
+        let post = |id: u64| WpPost {
+            id,
+            link: format!("https://x/workshop-seminar/{id}/"),
+            title: Rendered { rendered: format!("Workshop {id}") },
+            content: None,
+            format_workshop_seminare: vec![103],
+        };
+        let posts = [post(1), post(2)];
+        let terms: HashMap<u64, String> = [(103, "Seminar".to_owned())].into();
+        let years = YearResolver { camp: None, fallback_year: 2026 };
+        let ctx = WorkshopContext { terms: &terms, years: &years, host: "x", default_len: hour() };
+        let ok = || Ok(WORKSHOP_HTML.to_owned());
+        let failed = || Err(anyhow::anyhow!("GET https://x/workshop-seminar/2/: 520"));
+        let uids = |events: &[Event]| events.iter().map(|e| e.uid.clone()).collect::<Vec<_>>();
+
+        // Two posts in the same slot (same page content here) are two events.
+        let (first, problems) = collect_workshops(&posts, vec![ok(), ok()], &ctx, &HashMap::new()).unwrap();
+        assert_eq!(uids(&first), ["workshop-1@x", "workshop-2@x"]);
+        assert!(first.iter().all(|e| e.start == dt(2026, 12, 28, 14, 0)));
+        assert!(problems.is_empty());
+
+        // Page 2 fails: its event from the previous refresh stays.
+        let previous: HashMap<String, Event> = first.iter().map(|e| (e.uid.clone(), e.clone())).collect();
+        let (second, problems) = collect_workshops(&posts, vec![ok(), failed()], &ctx, &previous).unwrap();
+        assert_eq!(uids(&second), ["workshop-1@x", "workshop-2@x"]);
+        assert_eq!(problems, ["GET https://x/workshop-seminar/2/: 520; kept the previous version"]);
+
+        // Nothing to fall back on (e.g. right after a restart): left out for now.
+        let (third, problems) = collect_workshops(&posts, vec![ok(), failed()], &ctx, &HashMap::new()).unwrap();
+        assert_eq!(uids(&third), ["workshop-1@x"]);
+        assert!(problems[0].ends_with("left out until it loads"));
+
+        // No page loads at all: the refresh fails and the cached calendar is served.
+        assert!(collect_workshops(&posts, vec![failed(), failed()], &ctx, &previous).is_err());
     }
 
     #[test]

@@ -10,7 +10,7 @@ WordPress site <https://app.praisecamp.ch/>. This service reads that site:
 | --- | --- |
 | Pages titled `27.12.` … `01.01.` (REST API) | Daily programme tiles: "Frühstück 7:15 bis 8:30", "Seminare ab 14:00", … |
 | Pages the tiles link to (`/plenum/`, `/staff-celebration/`, …) | Location and description of programme items. Most are published only shortly before the camp; until then (404) the items have no details |
-| `workshop-seminar` posts (REST API) + each post's page | Seminars and workshops with date, start/end, room, speaker, language, description |
+| `workshop-seminar` posts (REST API) + each post's page | Seminars and workshops (one post, and one event, per seminar/workshop and slot) with date, start/end, room, speaker, language, description |
 | Front page ("27.12.2026 – 01.01.2027") | The year for dates written as "28.12." |
 
 ## Run
@@ -47,7 +47,8 @@ The service runs as a dynamic user with a read-only system; the last good calend
 `/var/lib/praisecamp-ics/calendar.ics`. Logs: `journalctl -u praisecamp-ics`.
 
 `nix flake check` builds the package (with the unit tests) and boots a NixOS VM that runs the module
-against a fake copy of the site (`nix/test-site`), including the fallback to the cached calendar.
+against a fake copy of the site (`nix/test-site`), including a workshop page that stops loading and the
+fallback to the cached calendar.
 
 ### Docker / Cargo
 
@@ -70,6 +71,10 @@ the last error.
 * After a failed fetch there is no new attempt for `RETRY_AFTER_SECS`.
 * Each HTTP request to the site is tried 3 times, because its server behind Cloudflare
   now and then answers 520/522.
+* Every refresh loads each seminar/workshop page (well over 100). One that still fails keeps
+  its event from the previous refresh, or is left out until it loads if there is none (right
+  after a restart). `/` lists these pages under `warnings`. Only if none of them loads does
+  the refresh fail.
 * With `CACHE_FILE` set (the Docker image uses `/data/calendar.ics`), the last good
   calendar survives restarts.
 * With nothing cached and the site down, `/calendar.ics` returns 503.
@@ -101,8 +106,8 @@ the last error.
   "Workshops" tiles for slots that have individual seminars/workshops. Tiles that say more
   ("Workshops & Speeddating") stay.
 * A linked page that fails to load (other than 404) only costs that item its details; the
-  refresh still succeeds. Failures of the REST API or a seminar/workshop page fail the
-  refresh, and the cached calendar is served.
+  refresh still succeeds. For seminar/workshop pages see Caching. A failure of the REST API
+  fails the refresh, and the cached calendar is served.
 * Event UIDs are stable (`workshop-<post id>`, `programm-<date>-<title>`), so calendar apps
   update events in place when times change.
 * The parsing depends on the Elementor markup (`.elementor-cta` tiles, icon lists on the

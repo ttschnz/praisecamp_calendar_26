@@ -9,6 +9,7 @@ mod ics;
 mod scrape;
 
 use std::{
+    collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -92,6 +93,8 @@ struct Snapshot {
     ics: Bytes,
     events: usize,
     fetched_at: DateTime<Utc>,
+    /// Seminar/workshop pages that did not load in this refresh.
+    problems: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +110,8 @@ struct AppState {
     /// Time of the last fetch attempt; the lock also makes sure only one fetch runs at a time.
     last_attempt: Mutex<Option<Instant>>,
     last_error: RwLock<Option<(DateTime<Utc>, String)>>,
+    /// Events of the last successful refresh by UID, for seminar/workshop pages that fail to load.
+    previous: Mutex<HashMap<String, scrape::Event>>,
 }
 
 impl AppState {
@@ -173,18 +178,23 @@ impl AppState {
 
     async fn refresh(&self) -> Result<Arc<Snapshot>> {
         let started = Instant::now();
-        let events = scrape::fetch_events(&self.client, &self.cfg).await?;
+        let previous = self.previous.lock().await.clone();
+        let scrape::Fetched { events, problems } =
+            scrape::fetch_events(&self.client, &self.cfg, &previous).await?;
         let now = Utc::now();
         let ics = ics::render(&events, &self.cfg, now);
         let snap = Arc::new(Snapshot {
             ics: Bytes::from(ics),
             events: events.len(),
             fetched_at: now,
+            problems,
         });
+        *self.previous.lock().await = events.into_iter().map(|e| (e.uid.clone(), e)).collect();
         *self.cache.write().await = Some(snap.clone());
         *self.last_error.write().await = None;
         info!(
-            events = events.len(),
+            events = snap.events,
+            pages_failed = snap.problems.len(),
             took_ms = started.elapsed().as_millis() as u64,
             "calendar refreshed"
         );
@@ -213,6 +223,7 @@ async fn load_cache_file(path: &Path) -> Option<Snapshot> {
         events: ics.matches("BEGIN:VEVENT").count(),
         fetched_at: modified.into(),
         ics: Bytes::from(ics),
+        problems: Vec::new(),
     })
 }
 
@@ -257,12 +268,23 @@ async fn status(State(st): State<Arc<AppState>>) -> String {
         st.cfg.site
     );
     match cache {
-        Some(snap) => out.push_str(&format!(
-            "cached:     {} events, fetched {} ({})\n",
-            snap.events,
-            snap.fetched_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-            if st.is_fresh(&snap) { "fresh" } else { "stale" },
-        )),
+        Some(snap) => {
+            out.push_str(&format!(
+                "cached:     {} events, fetched {} ({})\n",
+                snap.events,
+                snap.fetched_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+                if st.is_fresh(&snap) { "fresh" } else { "stale" },
+            ));
+            if !snap.problems.is_empty() {
+                out.push_str(&format!(
+                    "warnings:   {} seminar/workshop page(s) did not load in that refresh:\n",
+                    snap.problems.len()
+                ));
+                for problem in &snap.problems {
+                    out.push_str(&format!("            {problem}\n"));
+                }
+            }
+        }
         None => out.push_str("cached:     nothing yet\n"),
     }
     if let Some((at, err)) = last_error {
@@ -331,6 +353,7 @@ async fn main() -> Result<()> {
         cache: RwLock::new(cached.map(Arc::new)),
         last_attempt: Mutex::new(None),
         last_error: RwLock::new(None),
+        previous: Mutex::new(HashMap::new()),
     });
 
     // Warm the cache so the first calendar request is fast.

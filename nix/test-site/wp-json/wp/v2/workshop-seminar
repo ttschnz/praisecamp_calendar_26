@@ -5,5 +5,12 @@
     "title": { "rendered": "HOW TO FRIEND" },
     "content": { "rendered": "<p class=\"wp-block-paragraph\">Freundschaft passiert nicht einfach so.</p>" },
     "format_workshop_seminare": [103]
+  },
+  {
+    "id": 16130,
+    "link": "http://127.0.0.1:8080/workshop-seminar/gottes-stimme-hoeren/",
+    "title": { "rendered": "Gottes Stimme hören" },
+    "content": { "rendered": "<p class=\"wp-block-paragraph\">Wie redet Gott heute?</p>" },
+    "format_workshop_seminare": [102]
   }
 ]
