@@ -41,9 +41,11 @@
     ics = machine.succeed("curl -sf http://127.0.0.1:1234/calendar.ics")
     for expected in [
         "X-WR-CALNAME:PraiseCamp",
+        "BEGIN:VTIMEZONE",
+        "TZID:Europe/Zurich",
         "SUMMARY:Seminar: HOW TO FRIEND",
         "LOCATION:Halle 2 | 2. OG | Bereich D",
-        "DTSTART:20261228T130000Z",  # 14:00 in Zurich
+        "DTSTART;TZID=Europe/Zurich:20261228T140000",  # Zurich time as on the site, not UTC
         "SUMMARY:Staff Celebration",
         "LOCATION:Halle 1 | EG | Galerie Nord",  # from the linked page
         "SUMMARY:Plenum",  # linked page is a 404: kept without details

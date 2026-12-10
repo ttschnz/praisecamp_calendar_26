@@ -1,10 +1,35 @@
 //! Minimal RFC 5545 writer: escaping, 75-octet line folding, CRLF line endings.
-//! Times are converted from Europe/Zurich to UTC so no VTIMEZONE block is needed.
+//! Event times are written in Europe/Zurich local time (`DTSTART;TZID=Europe/Zurich:…`),
+//! as on the site, with the matching VTIMEZONE definition.
 
-use chrono::{DateTime, NaiveDateTime, TimeDelta, TimeZone, Utc};
-use chrono_tz::Europe::Zurich;
+use chrono::{DateTime, NaiveDateTime, Utc};
 
 use crate::{scrape::Event, Config};
+
+const TZID: &str = "Europe/Zurich";
+
+/// Europe/Zurich since 1996 (EU rules): CEST from the last Sunday in March 02:00,
+/// CET from the last Sunday in October 03:00.
+const VTIMEZONE: &[(&str, &str)] = &[
+    ("BEGIN", "VTIMEZONE"),
+    ("TZID", TZID),
+    ("X-LIC-LOCATION", TZID),
+    ("BEGIN", "DAYLIGHT"),
+    ("TZOFFSETFROM", "+0100"),
+    ("TZOFFSETTO", "+0200"),
+    ("TZNAME", "CEST"),
+    ("DTSTART", "19700329T020000"),
+    ("RRULE", "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU"),
+    ("END", "DAYLIGHT"),
+    ("BEGIN", "STANDARD"),
+    ("TZOFFSETFROM", "+0200"),
+    ("TZOFFSETTO", "+0100"),
+    ("TZNAME", "CET"),
+    ("DTSTART", "19701025T030000"),
+    ("RRULE", "FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU"),
+    ("END", "STANDARD"),
+    ("END", "VTIMEZONE"),
+];
 
 pub fn render(events: &[Event], cfg: &Config, stamp: DateTime<Utc>) -> String {
     let mut out = String::with_capacity(512 + events.len() * 700);
@@ -18,15 +43,21 @@ pub fn render(events: &[Event], cfg: &Config, stamp: DateTime<Utc>) -> String {
     prop(&mut out, "METHOD", "PUBLISH");
     prop(&mut out, "X-WR-CALNAME", &escape(&cfg.calendar_name));
     prop(&mut out, "X-WR-CALDESC", &escape(&format!("Programm, Seminare und Workshops von {}", cfg.site)));
-    prop(&mut out, "X-WR-TIMEZONE", "Europe/Zurich");
+    prop(&mut out, "X-WR-TIMEZONE", TZID);
     prop(&mut out, "REFRESH-INTERVAL;VALUE=DURATION", &refresh);
     prop(&mut out, "X-PUBLISHED-TTL", &refresh);
+    for (name, value) in VTIMEZONE {
+        prop(&mut out, name, value);
+    }
+    let start_name = format!("DTSTART;TZID={TZID}");
+    let end_name = format!("DTEND;TZID={TZID}");
     for ev in events {
         prop(&mut out, "BEGIN", "VEVENT");
         prop(&mut out, "UID", &escape(&ev.uid));
+        // DTSTAMP is always UTC (RFC 5545 3.8.7.2).
         prop(&mut out, "DTSTAMP", &dtstamp);
-        prop(&mut out, "DTSTART", &utc(ev.start));
-        prop(&mut out, "DTEND", &utc(ev.end));
+        prop(&mut out, &start_name, &local(ev.start));
+        prop(&mut out, &end_name, &local(ev.end));
         prop(&mut out, "SUMMARY", &escape(&ev.summary));
         if let Some(location) = &ev.location {
             prop(&mut out, "LOCATION", &escape(location));
@@ -47,17 +78,9 @@ pub fn render(events: &[Event], cfg: &Config, stamp: DateTime<Utc>) -> String {
     out
 }
 
-/// Local Zurich time as an iCalendar UTC timestamp.
-fn utc(local: NaiveDateTime) -> String {
-    Zurich
-        .from_local_datetime(&local)
-        .earliest()
-        // Inside the spring DST gap the wall-clock time does not exist; use the hour after.
-        .or_else(|| Zurich.from_local_datetime(&(local + TimeDelta::hours(1))).earliest())
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(|| Utc.from_utc_datetime(&local))
-        .format("%Y%m%dT%H%M%SZ")
-        .to_string()
+/// Zurich wall-clock time as an iCalendar local date-time (used with `TZID`).
+fn local(time: NaiveDateTime) -> String {
+    time.format("%Y%m%dT%H%M%S").to_string()
 }
 
 fn escape(s: &str) -> String {
@@ -114,10 +137,41 @@ mod tests {
     }
 
     #[test]
-    fn converts_zurich_to_utc() {
-        let winter = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap().and_hms_opt(14, 0, 0).unwrap();
-        assert_eq!(utc(winter), "20261228T130000Z");
-        let summer = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap().and_hms_opt(14, 0, 0).unwrap();
-        assert_eq!(utc(summer), "20260701T120000Z");
+    fn writes_zurich_local_times() {
+        let at = |h| NaiveDate::from_ymd_opt(2026, 12, 28).unwrap().and_hms_opt(h, 0, 0).unwrap();
+        let event = |uid: &str| Event {
+            uid: uid.to_owned(),
+            summary: "Seminar: HOW TO FRIEND".to_owned(),
+            start: at(14),
+            end: at(15),
+            location: None,
+            description: String::new(),
+            url: None,
+            categories: vec![],
+        };
+        let cfg = Config {
+            listen: "127.0.0.1:1234".parse().unwrap(),
+            site: "https://x".to_owned(),
+            ttl: std::time::Duration::from_secs(900),
+            retry_after: std::time::Duration::from_secs(120),
+            max_wait: std::time::Duration::from_secs(10),
+            default_duration_min: 60,
+            cache_file: None,
+            camp_year: None,
+            calendar_name: "PraiseCamp".to_owned(),
+        };
+        let stamp = DateTime::parse_from_rfc3339("2026-12-10T17:00:00Z").unwrap().with_timezone(&Utc);
+        let ics = render(&[event("a@x"), event("b@x")], &cfg, stamp);
+        let lines: Vec<&str> = ics.split("\r\n").collect();
+
+        assert_eq!(lines.iter().filter(|l| **l == "BEGIN:VTIMEZONE").count(), 1);
+        assert!(lines.contains(&"TZID:Europe/Zurich"));
+        // Both events in the same slot, at 14:00 Zurich time, not 13:00 UTC.
+        assert_eq!(lines.iter().filter(|l| **l == "DTSTART;TZID=Europe/Zurich:20261228T140000").count(), 2);
+        assert_eq!(lines.iter().filter(|l| **l == "DTEND;TZID=Europe/Zurich:20261228T150000").count(), 2);
+        assert!(lines.contains(&"DTSTAMP:20261210T170000Z"));
+        // The time zone is defined before the first event uses it.
+        let tz = lines.iter().position(|l| *l == "END:VTIMEZONE").unwrap();
+        assert!(tz < lines.iter().position(|l| *l == "BEGIN:VEVENT").unwrap());
     }
 }

@@ -91,7 +91,8 @@ the last error.
 
 ## Notes
 
-* Times on the site are local (Europe/Zurich). The feed stores them in UTC.
+* Times are written as on the site, in Europe/Zurich local time (`DTSTART;TZID=Europe/Zurich:…`,
+  with the time zone's definition in the feed), so calendar apps show them in Zurich time.
 * Times before 05:00 count as the night after the listed day ("Ü18 Lounge bis 00:15").
 * Items that give only a start or only an end get `DEFAULT_DURATION_MIN`. The description
   then shows the original text ("Zeit laut App: ab 14:00") and says the end or start is not given.

@@ -9,7 +9,6 @@ publish = false
 anyhow = "1"
 axum = "0.8"
 chrono = "0.4"
-chrono-tz = "0.10"
 futures = "0.3"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "json"] }
